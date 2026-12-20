@@ -10,6 +10,8 @@ RisuAI 플러그인을 컵케익 프로바이더 매니저(CPM)와 연결하면 
 | 최근 요청 기록 가져오기 | 내 플러그인이 요청하면 CPM이 최근 메인 채팅 요청을 최대 20건까지 보내 줍니다. 각 기록에 모델, 토큰 수, 요청 시각이 들어 있습니다. | 1.102.100 이상 |
 | 요청 정보 알림 받기 | 사용자가 알림을 켜면 CPM이 메인·보조 요청의 사용 기록을 남길 때마다 모델, 토큰 수, 비용, 걸린 시간 등을 보내 줍니다. | 1.102.107 이상 |
 
+**Dusk 전용:** CPM 1.103.0 TEST부터 [캐시 유지 핑](#3-dusk-캐시-유지-핑)도 지원합니다. 조회·구독만으로는 모델을 호출하지 않습니다.
+
 AI는 글을 작은 조각으로 나눠 처리합니다. 이 조각 하나를 토큰이라고 합니다. 번역이나 요약처럼 대화를 돕는 작업을 보조 요청이라고 합니다.
 
 요청 정보 알림은 정식 배포 CPM 1.102.110부터 들어 있습니다.
@@ -149,6 +151,34 @@ CPM은 메인·보조 요청을 처리하고 사용 기록을 남길 때마다 �
 - 플러그인이 꺼질 때 구독을 해제하세요. 그 뒤에 끝나는 요청부터 알림이 오지 않습니다.
 - 알림을 꺼 둔 동안 끝난 요청은 나중에 보내 주지 않습니다.
 - 채팅은 알림 전달을 기다리지 않습니다. 받는 쪽에서 오류가 나도 채팅은 계속됩니다. CPM은 전달에 실패한 알림을 저장하거나 다시 보내지 않습니다.
+
+## 3. Dusk 캐시 유지 핑
+
+`dusk_atelier`가 직전 메인 요청을 다시 보낼 때만 씁니다. CPM 자체 캐시 데우기와 둘 다 켜면 요청이 겹칠 수 있습니다. **출력이 짧아도 입력 전체에 요금이 붙을 수 있습니다.**
+
+먼저 같은 채널에 답장을 받을 함수를 한 번 등록하세요. `at`은 알림을 보낸 시각(밀리초)입니다. 적중 토큰 수가 `0`이면 적중하지 않은 것이고, 값이 없으면 확인할 수 없는 것입니다.
+
+```js
+await risuai.addPluginChannelListener('dusk-keepalive', (data, meta) => {
+  if (meta?.sender !== 'Cupcake_Provider_Manager' || data?.type !== 'usage') return;
+  console.log(data.at, data.usage?.cachedContentTokenCount ?? '미보고');
+});
+```
+
+다음은 사용자가 캐시 유지를 켰고 CPM이 메인 모델일 때 **한 번** 보내는 예입니다. `messages`는 직전 요청에 사용한 최종 메시지 배열입니다. 알림 자체는 모델을 호출하지 않습니다. 알림을 보낸 직후 다른 요청을 끼우지 말고 바로 모델을 호출하세요.
+
+```js
+async function sendDuskPing(messages) {
+  await risuai.postPluginChannelMessage('Cupcake_Provider_Manager', 'dusk-keepalive', {
+    type: 'ping', maxTokens: 10, thinking: 'least', at: Date.now(),
+  });
+  return risuai.runLLMModel({ mode: 'model', messages, allowPlugins: true });
+}
+```
+
+[순정 RisuAI 2026.10.295](https://github.com/kwaroran/RisuAI/blob/v2026.10.295/src/ts/plugins/apiV3/v3.svelte.ts#L1390-L1410)는 모델 호출에 알림의 `at`이나 발신자 이름을 넘기지 않습니다. CPM은 직후의 호출 한 건에만 출력 제한과 최소 추론 설정을 적용합니다. 구버전 CPM은 알림을 무시하고 평소 출력 설정으로 요청할 수 있습니다.
+
+요청 정보 알림을 구독했고 사용자가 공유를 켰다면 기존 `cpm:request-metadata`의 `usage.input`과 `usage.cacheRead`로도 확인할 수 있습니다. `dusk-keepalive` 답장에는 프롬프트, 답변, 인증 정보를 넣지 않습니다.
 
 ## 예제 코드
 
